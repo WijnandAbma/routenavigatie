@@ -1,0 +1,8 @@
+*.txt
+*.xls*
+*.csv
+*.zip
+*.pdf
+route*.json
+Route*
+!README.md
