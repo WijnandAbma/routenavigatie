@@ -1,9 +1,9 @@
 'use strict';
 /* Service worker: de app werkt zonder internet, bekeken kaarttegels worden bewaard en "Delen" vanuit Outlook/Teams komt hier binnen. */
-const APP = 'app-b4ac2f0f1c', TEGELS = 'tegels-1', MAX_TEGELS = 1500;
+const VAN_ONS = 'routenavigatie-', APP = VAN_ONS + '201df357d1', TEGELS = VAN_ONS + 'tegels-1', MAX_TEGELS = 1500;
 const SCHIL = ['./', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => c.addAll(SCHIL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
-self.addEventListener('activate', e => e.waitUntil((async () => { for (const k of await caches.keys()) if (k !== APP && k !== TEGELS) await caches.delete(k); await self.clients.claim(); })()));
+self.addEventListener('activate', e => e.waitUntil((async () => { for (const k of await caches.keys()) if (k.startsWith(VAN_ONS) && k !== APP && k !== TEGELS) await caches.delete(k); await self.clients.claim(); })()));
 const bewaarInbox = t => new Promise((ok, nee) => {
   const r = indexedDB.open('routenavigatie', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onerror = () => nee(r.error);
   r.onsuccess = () => { const x = r.result.transaction('kv', 'readwrite'); x.objectStore('kv').put(t, 'inbox'); x.oncomplete = () => { r.result.close(); ok(); }; x.onerror = () => nee(x.error); };
@@ -28,7 +28,7 @@ self.addEventListener('fetch', e => {
   if (u.origin === location.origin) {
     if (e.request.method === 'POST' && u.pathname.endsWith('/ontvang')) return e.respondWith(ontvang(e.request));
     if (e.request.method !== 'GET') return;
-    return e.respondWith(caches.match(e.request.mode === 'navigate' ? './' : e.request, { ignoreSearch: true }).then(r => r || fetch(e.request)));
+    return e.respondWith(caches.open(APP).then(c => c.match(e.request.mode === 'navigate' ? './' : e.request, { ignoreSearch: true })).then(r => r || fetch(e.request)));
   }
   if (e.request.method === 'GET' && /^(service\.pdok\.nl|basemaps\.cartocdn\.com)$/.test(u.hostname)) e.respondWith(tegel(e.request));
 });

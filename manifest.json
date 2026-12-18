@@ -1,5 +1,5 @@
 {
-  "id": "./", "name": "Routenavigatie", "short_name": "Route", "lang": "nl",
+  "name": "Routenavigatie", "short_name": "Route", "lang": "nl",
   "description": "Navigeren langs de adressen van een bezoekroute",
   "start_url": "./", "scope": "./", "display": "standalone", "background_color": "#0f2a2a", "theme_color": "#0f2a2a",
   "icons": [
