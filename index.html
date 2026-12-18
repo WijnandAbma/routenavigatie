@@ -92,6 +92,20 @@ button:disabled{opacity:.35}
 #lijst b{font-size:17px;line-height:1.25}
 #lijst small{color:var(--muted);font-size:15px}
 #lijst .onder{display:grid;gap:10px;padding-top:18px}
+/* pincode */
+#pin{position:fixed;inset:0;background:var(--dark);color:#fff;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:calc(env(safe-area-inset-top) + 16px) 20px calc(env(safe-area-inset-bottom) + 16px);text-align:center}
+#pin h1{font-size:25px;line-height:1.2}
+#pin p{max-width:330px;min-height:2.8em;opacity:.9}
+#pin p.mis{color:#ffb4a8;font-weight:650;opacity:1}
+.stippen{display:flex;gap:14px}
+.stippen i{width:16px;height:16px;border-radius:50%;border:2px solid #fff}
+.stippen i.vol{background:#14b8a6;border-color:#14b8a6}
+.toetsen{display:grid;grid-template-columns:repeat(3,76px);gap:12px}
+.toetsen button{height:min(70px,9.5vh);border-radius:18px;background:#ffffff1c;font-size:27px;font-weight:600}
+.toetsen button:active{background:#ffffff40}
+.toetsen .tekst{font-size:15px;background:none}
+#pin .los{min-height:48px;padding:0 16px;text-decoration:underline;opacity:.9}
+#dek{position:fixed;inset:0;background:var(--dark);z-index:99}
 /* scannen */
 #scan{position:fixed;inset:0;background:#000;color:#fff}
 #scan video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
@@ -121,6 +135,8 @@ button:disabled{opacity:.35}
   <section id="blad"></section>
 </section>
 <section id="lijst" hidden></section>
+<section id="pin" hidden></section>
+<div id="dek" hidden></div>
 <section id="scan" hidden><video playsinline muted></video><div class="kader"></div><div class="onder"><p aria-live="polite"></p><div class="balk"><i></i></div><button class="knop" data-a="scan-dicht">Annuleren</button></div></section>
 <div id="melding" role="status" hidden></div>
 <input type="file" id="bestand" accept=".txt,.json,text/plain,application/json" hidden>
@@ -10427,7 +10443,77 @@ async function kv(mode, fn) { const d = await db(); try { return await new Promi
 const lees = k => kv('readonly', s => s.get(k)).catch(() => undefined);
 const schrijf = (k, v) => kv('readwrite', s => s.put(v, k)).catch(() => melding('De route kan niet bewaard worden. Laat de app open tijdens de ronde.'));
 const wis = k => kv('readwrite', s => s.delete(k)).catch(() => { });
-const bewaar = () => schrijf('actief', { route: st.route, i: st.i, bezocht: st.bezocht, geopend: st.geopend });
+const wisTegels = async () => { try { for (const k of await caches.keys()) if (k.startsWith('routenavigatie-tegels')) await caches.delete(k); } catch (e) { } };
+const verlopen = t => Date.now() - t > BEWAAR_DAGEN * 864e5;
+
+/* ---------------- Versleuteling met pincode ----------------
+   De route staat alleen versleuteld op de telefoon (AES-GCM, sleutel uit de pincode met PBKDF2). De pincode zelf wordt nergens bewaard.
+   Na MAX_FOUT verkeerde pogingen wordt de route gewist. */
+const PIN_LEN = 6, MAX_FOUT = 5, RONDES = 600000, SLOT_MIN = 5;
+let kluis = null, rij = Promise.resolve();
+async function maakSleutel(pin, zout) {
+  const b = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: zout, iterations: RONDES }, b, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+// Achter elkaar, zodat een oudere stand nooit over een nieuwere heen gaat
+const bewaar = () => rij = rij.then(async () => {
+  if (!kluis || !st.route) return;
+  const iv = crypto.getRandomValues(new Uint8Array(12)), geopend = st.geopend;
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, kluis.sleutel, new TextEncoder().encode(JSON.stringify({ route: st.route, i: st.i, bezocht: st.bezocht })));
+  await schrijf('actief', { v: 2, zout: kluis.zout, iv, ct, geopend, fout: 0 });
+}).catch(() => melding('De route kan niet bewaard worden. Laat de app open tijdens de ronde.'));
+async function wisAlles() { st.route = null; st.bezocht = []; st.i = 0; kluis = null; if (kaart) { kaart.remove(); kaart = null; kaartKlaar = false; mks = []; ikMk = null; } await rij; await wis('actief'); await wis('inbox'); await wisTegels(); }
+
+let pinToets = null;
+// Vraagt zes cijfers. klaar(pin) geeft een foutmelding terug, of niets als het goed is.
+function vraagPin(titel, uitleg, los, klaar) {
+  let p = '', dicht = false;
+  for (const s of ['#start', '#nav', '#lijst']) $(s).hidden = true;
+  $('#pin').hidden = false;
+  $('#pin').innerHTML = `<h1>${esc(titel)}</h1><p role="status">${esc(uitleg)}</p><div class="stippen" aria-hidden="true">${'<i></i>'.repeat(PIN_LEN)}</div>
+    <div class="toetsen">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-p="${n}">${n}</button>`).join('')}<span></span><button data-p="0">0</button><button class="tekst" data-p="weg">Wis</button></div>
+    <button class="los" data-p="los">${esc(los[0])}</button>`;
+  const stip = () => $('#pin').querySelectorAll('.stippen i').forEach((e, i) => e.className = i < p.length ? 'vol' : '');
+  const zeg = (t, mis) => { const e = $('#pin p'); e.textContent = t; e.className = mis ? 'mis' : ''; };
+  pinToets = async k => {
+    if (dicht) return; if (k === 'los') return los[1]();
+    p = k === 'weg' ? p.slice(0, -1) : p + k; stip(); if (p.length < PIN_LEN) return;
+    dicht = true; zeg('Even controleren…'); const pin = p; p = ''; const f = await klaar(pin); dicht = false; if (f) { stip(); zeg(f, true); }
+  };
+}
+function pinDicht() { pinToets = null; $('#pin').hidden = true; $('#pin').innerHTML = ''; }
+// Nieuwe pincode, twee keer. Geeft false bij annuleren.
+const kiesPin = () => new Promise(ok => {
+  const weg = ['Annuleren', () => { pinDicht(); ok(false); }];
+  const een = mis => vraagPin('Kies een pincode', mis || 'Zes cijfers. Je hebt hem deze route nodig om de app weer te openen.', weg, async a => {
+    if (/^(\d)\1+$/.test(a) || '01234567890'.includes(a) || '09876543210'.includes(a)) return 'Deze is te makkelijk te raden. Kies een andere.';
+    vraagPin('Herhaal de pincode', 'Typ dezelfde zes cijfers nog een keer.', weg, async b => {
+      if (a !== b) { een('Die waren niet gelijk. Kies de pincode opnieuw.'); return; }
+      const zout = crypto.getRandomValues(new Uint8Array(16)); kluis = { zout, sleutel: await maakSleutel(a, zout) }; pinDicht(); ok(true);
+    });
+  });
+  een();
+});
+function ontgrendel(a, daarna) {
+  vraagPin('Voer je pincode in', 'Er staat een route op deze telefoon.', ['Pincode vergeten? Route wissen', async () => { if (confirm('De route van deze telefoon wissen? Daarna scan je hem opnieuw.')) { await wisAlles(); pinDicht(); toonStart(); } }], async pin => {
+    a.fout++; await schrijf('actief', a); // eerst tellen, zodat afsluiten geen extra poging geeft
+    try {
+      const sleutel = await maakSleutel(pin, a.zout), d = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: a.iv }, sleutel, a.ct)));
+      kluis = { zout: a.zout, sleutel }; Object.assign(st, d, { geopend: a.geopend });
+    } catch (e) {
+      if (a.fout >= MAX_FOUT) { await wisAlles(); pinDicht(); toonStart('Te vaak een verkeerde pincode. De route is gewist; scan hem opnieuw.'); return; }
+      return `Verkeerde pincode. Nog ${MAX_FOUT - a.fout} ${MAX_FOUT - a.fout === 1 ? 'poging' : 'pogingen'}, daarna wordt de route gewist.`;
+    }
+    await bewaar(); pinDicht(); daarna();
+  });
+}
+// Langer dan 5 minuten weg: opnieuw laden, dan zijn de gegevens uit het geheugen en is de pincode weer nodig
+let wegSinds = 0;
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'hidden') { wegSinds = Date.now(); if (st.route) $('#dek').hidden = false; return; }
+  if (st.route && kluis && (Date.now() - wegSinds > SLOT_MIN * 6e4 || verlopen(st.geopend))) { try { if (st.bezig) sessionStorage.setItem('verder', '1'); } catch (e) { } await rij; return location.reload(); }
+  $('#dek').hidden = true;
+});
 
 /* ---------------- Routebestand lezen ---------------- */
 const getal = v => typeof v === 'number' && isFinite(v) ? v : null;
@@ -10447,9 +10533,12 @@ function leesRoute(t) {
   };
 }
 async function openTekst(t) {
-  let r; try { r = leesRoute(t); } catch (e) { toonStart(e.message); return; }
-  if (st.route && st.bezocht.length && !confirm(`Je bent nog bezig met “${st.route.naam}”. Vervangen door “${r.naam}”?`)) return toonStart();
-  stopNav(); Object.assign(st, { route: r, i: 0, bezocht: [], geopend: Date.now() }); await bewaar(); toonStart(); vulLijnen();
+  let r; try { r = leesRoute(t); } catch (e) { return st.route ? toonStart(e.message) : begin(e.message); }
+  const oud = st.route ? null : await lees('actief'); // vergrendelde route
+  if ((oud || (st.route && st.bezocht.length)) && !confirm(st.route ? `Je bent nog bezig met “${st.route.naam}”. Vervangen door “${r.naam}”?` : `Er staat nog een route op deze telefoon. Vervangen door “${r.naam}”?`)) return oud ? begin() : toonStart();
+  stopNav(); const sleutel = kluis; await wisAlles(); kluis = sleutel;
+  if (!kluis && !(await kiesPin())) return toonStart();
+  Object.assign(st, { route: r, i: 0, bezocht: [], geopend: Date.now() }); await bewaar(); toonStart(); vulLijnen();
 }
 // Route zonder lijnen (via QR, of de planner had geen verbinding): in één verzoek alle stukken ophalen en bewaren.
 let lijnenBezig = false;
@@ -10459,7 +10548,7 @@ async function vulLijnen() {
   lijnenBezig = true; st.herTijd = Date.now(); const ac = new AbortController(), t = setTimeout(() => ac.abort(), 25000);
   try {
     const p = [r.start, ...s, r.start].map(x => x.lon.toFixed(6) + ',' + x.lat.toFixed(6)).join(';');
-    const j = await (await fetch(`https://routing.openstreetmap.de/routed-${r.soort === 'auto' ? 'car' : 'bike'}/route/v1/driving/${p}?overview=false&geometries=geojson&steps=true`, { signal: ac.signal })).json();
+    const j = await (await fetch(`https://routing.openstreetmap.de/routed-${r.soort === 'auto' ? 'car' : 'bike'}/route/v1/driving/${p}?overview=false&geometries=geojson&steps=true`, { signal: ac.signal, cache: 'no-store' })).json();
     if (j.code !== 'Ok' || j.routes[0].legs.length !== s.length + 1) throw new Error(j.code);
     const l = j.routes[0].legs.map(Legs.fromOsrm); s.forEach((x, i) => x.leg = l[i]); r.terug = l[s.length];
     if (st.route === r) { await bewaar(); if (st.bezig) { tekenRoute(); if (!st.leg) { st.leg = Nav.prepare(laatste() ? r.terug : r.stops[st.i].leg); if (st.pos) verwerk(true); tekenStuk(); toonMeta(); toonBanner(); beeld(); } } }
@@ -10500,7 +10589,7 @@ async function scan() {
   }
 }
 function terugSluit() { scanDicht(); if (history.state) history.back(); }
-async function wisRoute() { if (!confirm('Deze route met alle namen en bedragen van deze telefoon wissen?')) return; stopNav(); st.route = null; st.bezocht = []; st.i = 0; await wis('actief'); toonStart(); melding('Route gewist. Had je een .txt-bestand? Verwijder dat ook uit Downloads, Outlook of Teams.', 6000); }
+async function wisRoute() { if (!confirm('Deze route met alle namen en bedragen van deze telefoon wissen?')) return; stopNav(); await wisAlles(); toonStart(); melding('Route gewist. Had je een .txt-bestand? Verwijder dat ook uit Downloads, Outlook of Teams.', 6000); }
 
 /* ---------------- Startscherm ---------------- */
 let installeer = null;
@@ -10525,7 +10614,7 @@ function toonStart(fout, plak) {
       ${plak ? `<textarea id="plakveld" aria-label="Tekst van het routebestand" placeholder="Plak hier de hele tekst uit het bestand"></textarea><button class="knop" data-a="plak-ok">Openen</button>` : '<button class="knop" data-a="plak">Tekst plakken</button>'}`}
     <div class="uitleg zacht">
       ${alsApp() ? '' : installeer ? '<button class="knop" data-a="installeer" style="color:var(--ink)">Op startscherm zetten</button>' : `<p><b>Zet de app op je startscherm.</b> ${iOS ? 'Tik op Delen en dan op “Zet op beginscherm”.' : 'Tik in Chrome op ⋮ en dan op “Toevoegen aan startscherm” of “App installeren”. Daarna staat de app ook onder Delen.'}</p>`}
-      <p>Namen en bedragen blijven op deze telefoon en worden na ${BEWAAR_DAGEN} dagen vanzelf gewist. Alleen coördinaten gaan naar de kaart- en routeserver.</p></div>`;
+      <p>De route staat versleuteld op deze telefoon. Tik na je ronde op “Route wissen”. Vergeet je dat, dan wordt de route gewist zodra je de app na ${BEWAAR_DAGEN} dagen weer opent.</p><p>De routeserver van OpenStreetMap krijgt de locaties van de adressen en, als je van de route af gaat, jouw locatie. Namen en bedragen gaan nergens heen.</p></div>`;
 }
 
 /* ---------------- Kaart ---------------- */
@@ -10538,7 +10627,7 @@ function bronTekst() { $('#bron').textContent = `Kaart ${BRONNEN[bron][1]} · Ro
 maplibregl.addProtocol('kaart', async (p, ac) => {
   const [z, x, y] = p.url.slice(8).split('/').map(Number), volgorde = [bron, ...BRONNEN.keys()].filter((v, i, a) => a.indexOf(v) === i);
   for (const b of volgorde) {
-    try { const r = await fetch(BRONNEN[b][0](z, x, y), { signal: ac.signal }); if (r.ok) { if (b !== bron) { bron = b; bronTekst(); } return { data: await r.arrayBuffer() }; } }
+    try { const r = await fetch(BRONNEN[b][0](z, x, y), { signal: ac.signal, cache: 'no-store' }); if (r.ok) { if (b !== bron) { bron = b; bronTekst(); } return { data: await r.arrayBuffer() }; } }
     catch (e) { if (ac.signal.aborted) throw e; }
   }
   throw new Error('tegel');
@@ -10665,7 +10754,7 @@ async function haalRoute(van, pauze = 1200) {
   const ac = new AbortController(), t = setTimeout(() => ac.abort(), 12000);
   try {
     const p = ([a, o]) => o.toFixed(6) + ',' + a.toFixed(6);
-    const r = await fetch(`https://routing.openstreetmap.de/routed-${auto() ? 'car' : 'bike'}/route/v1/driving/${p(van)};${p([d.lat, d.lon])}?overview=false&geometries=geojson&steps=true`, { signal: ac.signal });
+    const r = await fetch(`https://routing.openstreetmap.de/routed-${auto() ? 'car' : 'bike'}/route/v1/driving/${p(van)};${p([d.lat, d.lon])}?overview=false&geometries=geojson&steps=true`, { signal: ac.signal, cache: 'no-store' });
     const j = await r.json(); if (j.code !== 'Ok') throw new Error(j.code);
     if (beurt === st.herBezig) { st.leg = Nav.prepare(Legs.fromOsrm(j.routes[0].legs[0])); st.gezegd.clear(); st.naast = 0; st.herFout = false; st.snap = st.pos ? Nav.snap(st.leg, st.pos, 0) : null; tekenStuk(); if (!st.pos) beeld(); }
   } catch (e) { if (beurt === st.herBezig) st.herFout = true; }
@@ -10725,7 +10814,7 @@ function toonBlad() {
   const details = !st.open ? '' : eind ? (st.aan ? '<div class="details"><p>Klaar met deze route? Wis dan de gegevens van de telefoon.</p><button class="knop vol" data-a="wis">Route wissen</button></div>' : '') : `<div class="details">
     ${d.p.map(p => `<div class="persoon"><h3>${esc(p.n)}</h3>${p.g ? `<p class="zacht">Geboren ${esc(p.g)}</p>` : ''}${p.s.length ? `<ul>${p.s.map(x => `<li>${heel(x)}</li>`).join('')}</ul>` : '<p class="zacht">Geen schulden vermeld</p>'}</div>`).join('')}
     ${d.o ? `<p class="notitie">${esc(d.o)}</p>` : ''}${d.check ? `<p class="waarsch">Controleer het adres: op de kaart gevonden als ${esc(d.check)}.</p>` : ''}
-    <div class="klein">${d.lat != null ? `<a class="knop" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/dir/?api=1&amp;destination=${d.lat},${d.lon}&amp;travelmode=${auto() ? 'driving' : 'bicycling'}">Open in Google Maps</a>` : '<span></span>'}<button class="knop" data-a="lijst">Alle adressen</button></div></div>`;
+    </div>`;
   $('#blad').innerHTML = `<button class="kop" data-a="lijst" aria-label="Alle adressen tonen"><span class="nr ${eind ? 'eind' : ''}">${eind ? '⌂' : st.i + 1}</span><span class="meta">${esc(metaTekst())}</span><span class="adres">${adres(d.a)}</span></button>${details}
     ${st.aan && !eind ? `<div class="rij aan"><button class="knop" data-a="vorige" ${st.i ? '' : 'disabled'}>‹ Vorige</button><button class="knop vol" data-a="volgende">${st.i + 1 < st.route.stops.length ? 'Volgend adres ›' : 'Terug naar start ›'}</button></div>`
       : `<div class="rij"><button class="knop" data-a="vorige" ${st.i ? '' : 'disabled'}>‹ Vorige</button>${eind ? '<button class="knop" data-a="stop">Stoppen</button>' : `<button class="knop" data-a="details" aria-expanded="${st.open}">${st.open ? 'Verberg' : 'Gegevens'}</button>`}<button class="knop" data-a="volgende" ${eind ? 'disabled' : ''}>Volgende ›</button></div>`}`;
@@ -10745,7 +10834,9 @@ function lijstDicht() { if (history.state) history.back(); $('#lijst').hidden = 
 let mt; function melding(t, ms = 4000) { const e = $('#melding'); e.textContent = t; e.hidden = false; clearTimeout(mt); mt = setTimeout(() => e.hidden = true, ms); }
 
 /* ---------------- Gebeurtenissen ---------------- */
+document.addEventListener('keydown', e => { if (pinToets) { if (/^\d$/.test(e.key)) pinToets(e.key); else if (e.key === 'Backspace') pinToets('weg'); } });
 document.addEventListener('click', async e => {
+  const c = e.target.closest('[data-p]'); if (c) { c.blur(); return pinToets && pinToets(c.dataset.p); }
   const b = e.target.closest('[data-a]'); if (!b) return;
   switch (b.dataset.a) {
     case 'scan': return scan();
@@ -10771,13 +10862,21 @@ document.addEventListener('click', async e => {
 $('#bestand').addEventListener('change', async e => { const f = e.target.files[0]; e.target.value = ''; if (f) openTekst(await f.text()); });
 addEventListener('resize', () => { if (st.bezig) beeld(true); });
 
+async function begin(fout) {
+  const a = await lees('actief'); if (!a) return toonStart(fout);
+  if (verlopen(a.geopend)) { await wisAlles(); return toonStart(`De route was ouder dan ${BEWAAR_DAGEN} dagen en is gewist.`); }
+  if (a.route) { // van een oudere versie, nog niet versleuteld: nu alsnog een pincode kiezen
+    if (!(await kiesPin())) { await wisAlles(); return toonStart('Zonder pincode bewaart de app geen route. De route is gewist.'); }
+    Object.assign(st, { route: a.route, i: a.i, bezocht: a.bezocht, geopend: a.geopend }); await bewaar(); return toonStart();
+  }
+  let verder = false; try { verder = sessionStorage.getItem('verder'); sessionStorage.removeItem('verder'); } catch (e) { }
+  ontgrendel(a, () => verder ? startNav() : toonStart(fout));
+}
 (async () => {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => { });
-  const a = await lees('actief');
-  if (a && a.route) { if (Date.now() - a.geopend > BEWAAR_DAGEN * 864e5) await wis('actief'); else Object.assign(st, a); }
-  const inb = await lees('inbox');
-  if (inb) { await wis('inbox'); history.replaceState(null, '', location.pathname); return openTekst(inb); }
-  toonStart(/gedeeld/.test(location.search) ? 'Er kwam geen leesbaar bestand binnen. Sla het bestand eerst op en kies het met “Bestand openen”.' : '');
+  const inb = await lees('inbox'), gedeeld = /gedeeld/.test(location.search); if (gedeeld) history.replaceState(null, '', location.pathname);
+  if (inb) { await wis('inbox'); return openTekst(inb); }
+  begin(gedeeld ? 'Er kwam geen leesbaar bestand binnen. Sla het bestand eerst op en kies het met “Bestand openen”.' : '');
 })();
 </script>
 </body>
