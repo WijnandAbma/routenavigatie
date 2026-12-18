@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<!-- De browser weigert elke verbinding die hier niet staat: gegevens uit het routebestand kunnen nergens anders heen. -->
+<!-- De browser weigert elke verbinding die hier niet staat: gegevens uit de route kunnen nergens anders heen. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://service.pdok.nl https://basemaps.cartocdn.com https://routing.openstreetmap.de; form-action 'self'; base-uri 'none'">
 <meta name="theme-color" content="#0f2a2a">
 <meta name="referrer" content="origin">
@@ -35,7 +35,6 @@ h1,h2,p{margin:0}
 .balk{height:8px;border-radius:9px;background:#ffffff2b;overflow:hidden;margin-top:6px}
 .balk i{display:block;height:100%;background:#14b8a6}
 .uitleg{border-top:1px solid var(--line);padding-top:14px;margin-top:auto;font-size:15px;display:grid;gap:8px}
-textarea{width:100%;min-height:120px;font:15px/1.4 inherit;border:1.5px solid var(--line);border-radius:12px;padding:12px}
 .fout{color:#b42318;font-weight:600}
 /* navigatie */
 #nav{position:fixed;inset:0;background:#e9eef2;overflow:hidden}
@@ -71,8 +70,6 @@ textarea{width:100%;min-height:120px;font:15px/1.4 inherit;border:1.5px solid va
 .rij.aan{grid-template-columns:1fr 2fr}
 .rij .vol{font-size:18px}
 button:disabled{opacity:.35}
-.klein{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.klein .knop{min-height:46px;font-size:15px;padding:6px}
 /* markers */
 .mk{width:26px;height:26px;border-radius:50%;background:var(--c);color:#fff;font:700 12px system-ui,sans-serif;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 4px #0006}
 .mk.nu{width:40px;height:40px;font-size:17px;border-width:3px}
@@ -139,7 +136,6 @@ button:disabled{opacity:.35}
 <div id="dek" hidden></div>
 <section id="scan" hidden><video playsinline muted></video><div class="kader"></div><div class="onder"><p aria-live="polite"></p><div class="balk"><i></i></div><button class="knop" data-a="scan-dicht">Annuleren</button></div></section>
 <div id="melding" role="status" hidden></div>
-<input type="file" id="bestand" accept=".txt,.json,text/plain,application/json" hidden>
 <script>/**
  * MapLibre GL JS
  * @license 3-Clause BSD. Full text of license: https://github.com/maplibre/maplibre-gl-js/blob/v5.24.1/LICENSE.txt
@@ -10431,7 +10427,7 @@ const Nav = (() => {
 if (typeof module !== 'undefined') module.exports = Nav;
 </script>
 <script>'use strict';
-/* Telefoon-app: opent één routebestand en navigeert van adres naar adres. */
+/* Telefoon-app: scant één route van het laptopscherm en navigeert van adres naar adres. */
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const BEWAAR_DAGEN = 7;
@@ -10515,16 +10511,15 @@ document.addEventListener('visibilitychange', async () => {
   $('#dek').hidden = true;
 });
 
-/* ---------------- Routebestand lezen ---------------- */
+/* ---------------- Gescande route controleren ---------------- */
 const getal = v => typeof v === 'number' && isFinite(v) ? v : null;
 const tekst = v => v == null ? '' : String(v);
 function stuk(l) { return l && typeof l.l === 'string' && l.l ? { l: l.l, m: +l.m || 0, s: +l.s || 0, st: Array.isArray(l.st) ? l.st.map(x => [x[0] | 0, tekst(x[1]), tekst(x[2]), tekst(x[3]), x[4] | 0]) : [] } : null; }
 function leesRoute(t) {
   const a = t.indexOf('{'), b = t.lastIndexOf('}'); let d;
-  try { d = JSON.parse(t.slice(a, b + 1)); } catch (e) { throw new Error('Dit is geen routebestand. Kies het .txt-bestand dat de planner per route maakt.'); }
-  if (d.app === 'routeplanner-vroegsignalering') throw new Error('Dit is een projectbestand van de planner. Kies het .txt-bestand van één route.');
-  if (d.app !== 'route-vroegsignalering' || !Array.isArray(d.stops) || !d.stops.length || !d.start) throw new Error('Dit is geen routebestand van de planner.');
-  if (d.v > 1) throw new Error('Dit bestand komt uit een nieuwere planner. Sluit de app en open hem opnieuw voor de laatste versie.');
+  try { d = JSON.parse(t.slice(a, b + 1)); } catch (e) { throw new Error('Dit is geen route van de planner. Scan de code die verschijnt bij “QR voor telefoon”.'); }
+  if (d.app !== 'route-vroegsignalering' || !Array.isArray(d.stops) || !d.stops.length || !d.start) throw new Error('Dit is geen route van de planner. Scan de code die verschijnt bij “QR voor telefoon”.');
+  if (d.v > 1) throw new Error('Deze route komt uit een nieuwere planner. Sluit de app en open hem opnieuw voor de laatste versie.');
   return {
     id: tekst(d.id), naam: tekst(d.naam), soort: d.soort === 'auto' ? 'auto' : 'fiets', kleur: /^#[0-9a-f]{6}$/i.test(d.kleur) ? d.kleur : '#0b6e6e', km: +d.km || 0, min: +d.min || 0, gemaakt: tekst(d.gemaakt),
     start: { a: tekst(d.start.a), lat: getal(d.start.lat), lon: getal(d.start.lon) },
@@ -10561,14 +10556,14 @@ let cam = null;
 function scanDicht() { if (cam) { cam.uit = true; if (cam.stroom) cam.stroom.getTracks().forEach(t => t.stop()); cam = null; } $('#scan video').srcObject = null; $('#scan').hidden = true; }
 function scanStand(t, deel) { $('#scan p').textContent = t; $('#scan i').style.width = Math.round(deel * 100) + '%'; }
 async function scan() {
-  if (!navigator.mediaDevices) return toonStart('Deze browser kan de camera niet gebruiken. Open het .txt-bestand.');
+  if (!navigator.mediaDevices) return toonStart('Deze browser kan de camera niet gebruiken. Open de app in Chrome.');
   scanDicht(); const ik = cam = { uit: false }, v = $('#scan video');
   $('#scan').hidden = false; if (!history.state) history.pushState({ scan: 1 }, ''); scanStand('Camera starten…', 0);
   try {
     ik.stroom = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } });
     if (ik.uit) return ik.stroom.getTracks().forEach(t => t.stop());
     v.srcObject = ik.stroom; await v.play();
-  } catch (e) { if (ik.uit) return; terugSluit(); return toonStart(e.name === 'NotAllowedError' ? 'Geen toegang tot de camera. Sta Camera toe in de instellingen van deze app, of open het .txt-bestand.' : 'De camera start niet. Sluit andere apps die de camera gebruiken en probeer het opnieuw.'); }
+  } catch (e) { if (ik.uit) return; terugSluit(); return toonStart(e.name === 'NotAllowedError' ? 'Geen toegang tot de camera. Sta Camera toe in de instellingen van deze app.' : 'De camera start niet. Sluit andere apps die de camera gebruiken en probeer het opnieuw.'); }
   let det = null; try { if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) det = new BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { }
   const bak = Overdracht.verzamelaar(), c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true }); let raak = Date.now();
   scanStand('Richt op de QR-code op de laptop', 0);
@@ -10589,7 +10584,7 @@ async function scan() {
   }
 }
 function terugSluit() { scanDicht(); if (history.state) history.back(); }
-async function wisRoute() { if (!confirm('Deze route met alle namen en bedragen van deze telefoon wissen?')) return; stopNav(); await wisAlles(); toonStart(); melding('Route gewist. Had je een .txt-bestand? Verwijder dat ook uit Downloads, Outlook of Teams.', 6000); }
+async function wisRoute() { if (!confirm('Deze route met alle namen en bedragen van deze telefoon wissen?')) return; stopNav(); await wisAlles(); toonStart(); melding('Route gewist.'); }
 
 /* ---------------- Startscherm ---------------- */
 let installeer = null;
@@ -10597,7 +10592,7 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); installeer = 
 addEventListener('appinstalled', () => { installeer = null; if (!$('#start').hidden) toonStart(); });
 const alsApp = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const iOS = /iPhone|iPad/.test(navigator.userAgent);
-function toonStart(fout, plak) {
+function toonStart(fout) {
   $('#start').hidden = false; $('#nav').hidden = true; $('#lijst').hidden = true;
   const r = st.route, n = r ? r.stops.length : 0, klaar = st.bezocht.length;
   $('#start').innerHTML = `<h1>Routenavigatie</h1>
@@ -10606,14 +10601,12 @@ function toonStart(fout, plak) {
       ${klaar || st.i ? `<div class="balk"><i style="width:${Math.round(klaar / n * 100)}%"></i></div><p>${klaar} van ${n} bezocht</p>` : ''}
       <button class="knop vol" data-a="start">${st.i >= n ? 'Terug naar start' : klaar || st.i ? `Verder naar adres ${st.i + 1}` : 'Start navigatie'}</button></div>
       <button class="knop" data-a="lijst">Alle adressen bekijken</button>
-      <div class="klein"><button class="knop" data-a="scan">Andere route scannen</button><button class="knop" data-a="kies">Ander bestand openen</button></div>
+      <button class="knop" data-a="scan">Andere route scannen</button>
       <button class="knop" data-a="wis" style="color:#b42318">Route wissen</button>`
-      : `<p class="zacht">Open op de laptop de route in de planner, klik op “QR voor telefoon” en scan het scherm. Heb je een .txt-bestand gekregen? Deel het vanuit Outlook of Teams met deze app, of open het hier.</p>
-      <button class="knop vol" data-a="scan">QR-code scannen</button>
-      <button class="knop" data-a="kies">Bestand openen</button>
-      ${plak ? `<textarea id="plakveld" aria-label="Tekst van het routebestand" placeholder="Plak hier de hele tekst uit het bestand"></textarea><button class="knop" data-a="plak-ok">Openen</button>` : '<button class="knop" data-a="plak">Tekst plakken</button>'}`}
+      : `<p class="zacht">Open op de laptop de route in de planner, klik op “QR voor telefoon” en scan het scherm.</p>
+      <button class="knop vol" data-a="scan">QR-code scannen</button>`}
     <div class="uitleg zacht">
-      ${alsApp() ? '' : installeer ? '<button class="knop" data-a="installeer" style="color:var(--ink)">Op startscherm zetten</button>' : `<p><b>Zet de app op je startscherm.</b> ${iOS ? 'Tik op Delen en dan op “Zet op beginscherm”.' : 'Tik in Chrome op ⋮ en dan op “Toevoegen aan startscherm” of “App installeren”. Daarna staat de app ook onder Delen.'}</p>`}
+      ${alsApp() ? '' : installeer ? '<button class="knop" data-a="installeer" style="color:var(--ink)">Op startscherm zetten</button>' : `<p><b>Zet de app op je startscherm.</b> ${iOS ? 'Tik op Delen en dan op “Zet op beginscherm”.' : 'Tik in Chrome op ⋮ en dan op “Toevoegen aan startscherm” of “App installeren”.'}</p>`}
       <p>De route staat versleuteld op deze telefoon. Tik na je ronde op “Route wissen”. Vergeet je dat, dan wordt de route gewist zodra je de app na ${BEWAAR_DAGEN} dagen weer opent.</p><p>De routeserver van OpenStreetMap krijgt de locaties van de adressen en, als je van de route af gaat, jouw locatie. Namen en bedragen gaan nergens heen.</p></div>`;
 }
 
@@ -10841,9 +10834,6 @@ document.addEventListener('click', async e => {
   switch (b.dataset.a) {
     case 'scan': return scan();
     case 'scan-dicht': return terugSluit();
-    case 'kies': return $('#bestand').click();
-    case 'plak': return toonStart('', true);
-    case 'plak-ok': return openTekst($('#plakveld').value);
     case 'installeer': installeer.prompt(); installeer = null; return;
     case 'start': return startNav();
     case 'vorige': return gaNaar(st.i - 1);
@@ -10859,7 +10849,6 @@ document.addEventListener('click', async e => {
     case 'wis': if (!$('#lijst').hidden) lijstDicht(); return wisRoute();
   }
 });
-$('#bestand').addEventListener('change', async e => { const f = e.target.files[0]; e.target.value = ''; if (f) openTekst(await f.text()); });
 addEventListener('resize', () => { if (st.bezig) beeld(true); });
 
 async function begin(fout) {
@@ -10874,9 +10863,8 @@ async function begin(fout) {
 }
 (async () => {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => { });
-  const inb = await lees('inbox'), gedeeld = /gedeeld/.test(location.search); if (gedeeld) history.replaceState(null, '', location.pathname);
-  if (inb) { await wis('inbox'); return openTekst(inb); }
-  begin(gedeeld ? 'Er kwam geen leesbaar bestand binnen. Sla het bestand eerst op en kies het met “Bestand openen”.' : '');
+  await wis('inbox'); // restje van een oudere versie
+  begin();
 })();
 </script>
 </body>
