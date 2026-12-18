@@ -1,6 +1,6 @@
 # Routenavigatie
 
-Web-app om op de telefoon langs de adressen van een route te navigeren. De app opent een routebestand (.txt) dat op de telefoon zelf blijft.
+Web-app om op de telefoon langs de adressen van een route te navigeren. De app leest een route via QR-codes of een .txt-bestand; de gegevens blijven op de telefoon zelf.
 
 **Zet hier nooit routebestanden, Excel-bestanden of afbeeldingen met persoonsgegevens neer.** In deze map hoort alleen de app.
 

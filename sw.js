@@ -1,6 +1,6 @@
 'use strict';
 /* Service worker: de app werkt zonder internet, bekeken kaarttegels worden bewaard en "Delen" vanuit Outlook/Teams komt hier binnen. */
-const VAN_ONS = 'routenavigatie-', APP = VAN_ONS + '201df357d1', TEGELS = VAN_ONS + 'tegels-1', MAX_TEGELS = 1500;
+const VAN_ONS = 'routenavigatie-', APP = VAN_ONS + '7b4825621d', TEGELS = VAN_ONS + 'tegels-1', MAX_TEGELS = 1500;
 const SCHIL = ['./', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => c.addAll(SCHIL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil((async () => { for (const k of await caches.keys()) if (k.startsWith(VAN_ONS) && k !== APP && k !== TEGELS) await caches.delete(k); await self.clients.claim(); })()));
