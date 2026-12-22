@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- De browser weigert elke verbinding die hier niet staat: gegevens uit de route kunnen nergens anders heen. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://service.pdok.nl https://basemaps.cartocdn.com https://routing.openstreetmap.de; form-action 'self'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://service.pdok.nl; form-action 'self'; base-uri 'none'">
 <meta name="theme-color" content="#0f2a2a">
 <meta name="referrer" content="origin">
 <meta name="robots" content="noindex">
@@ -10300,7 +10300,7 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 });</script>
 <script>'use strict';
 /* Stukken route (van stop naar stop) in een compact formaat.
-   Wordt gebruikt door de planner (export) én door de telefoon-app (nieuwe route onderweg). Geen DOM.
+   Gemaakt door router.js, gebruikt door de planner en de telefoon-app. Geen DOM.
    Stuk: { l: lijn als polyline (5 decimalen), m: meters, s: seconden, st: [[puntindex, type, richting, straat, afslagnr], …] } */
 const Legs = (() => {
   function encode(pts) {
@@ -10315,24 +10315,169 @@ const Legs = (() => {
     while (i < str.length) { a += num(); o += num(); pts.push([a / 1e5, o / 1e5]); }
     return pts;
   }
-  // Aanwijzingen waar je niets voor hoeft te doen, laten we weg
-  const skip = (t, m) => t === 'depart' || t === 'new name' || t === 'notification' || /^exit (roundabout|rotary)$/.test(t) || (t === 'continue' && (!m || m === 'straight'));
-  function fromOsrm(leg) {
-    const pts = [], st = [];
-    for (const s of leg.steps) {
-      const idx = Math.max(0, pts.length - 1);
-      for (const [lo, la] of s.geometry.coordinates) {
-        const p = [Math.round(la * 1e5) / 1e5, Math.round(lo * 1e5) / 1e5], q = pts[pts.length - 1];
-        if (!q || q[0] !== p[0] || q[1] !== p[1]) pts.push(p);
-      }
-      const m = s.maneuver || {};
-      if (!skip(m.type, m.modifier)) st.push([idx, m.type || 'turn', m.modifier || '', s.name || s.ref || '', m.exit || 0]);
-    }
-    return { l: encode(pts), m: Math.round(leg.distance), s: Math.round(leg.duration), st };
-  }
-  return { encode, decode, fromOsrm };
+  return { encode, decode };
 })();
 if (typeof module !== 'undefined') module.exports = Legs;
+
+'use strict';
+/* Routes berekenen op het apparaat zelf, met het wegennet uit wegen/wegen.bin (zie wegen/maak.py). Gedeeld door planner en telefoon-app.
+   Geen DOM en geen netwerk: er gaat geen adres de deur uit. Geeft stukken in hetzelfde formaat als legs.js. */
+const Router = (() => {
+  const R = Math.PI / 180, MLAT = 111194.93 / 1e5; // meters per 0,00001 graad
+  const MAX_SNAP = 1500, KEREN = { f: 20, a: 60 }, LICHT = 8;
+  async function lees(gz) {
+    const u8 = new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    if (String.fromCharCode(...u8.subarray(0, 4)) !== 'WEG1') throw new Error('wegenbestand onleesbaar');
+    const len = new DataView(u8.buffer).getUint32(4, true), kop = JSON.parse(new TextDecoder().decode(u8.subarray(8, 8 + len))); let i = 8 + len;
+    const u = () => { let r = 0, m = 1, b; do { b = u8[i++]; r += (b & 127) * m; m *= 128; } while (b > 127); return r; }, s = () => { const v = u(); return v & 1 ? -(v + 1) / 2 : v / 2; };
+    const N = kop.knopen, E = kop.stukken, kla = new Int32Array(N), klo = new Int32Array(N); let p = 0;
+    for (let n = 0; n < N; n++) kla[n] = p += s(); p = 0; for (let n = 0; n < N; n++) klo[n] = p += s();
+    const vlag = u8.slice(i, i += N), van = new Int32Array(E), naar = new Int32Array(E), pal = new Uint16Array(E), naam = new Uint16Array(E), p0 = new Int32Array(E + 1);
+    p = 0; for (let e = 0; e < E; e++) van[e] = p += u(); for (let e = 0; e < E; e++) naar[e] = van[e] + s();
+    for (let e = 0; e < E; e++) pal[e] = u(); for (let e = 0; e < E; e++) naam[e] = u();
+    for (let e = 0; e < E; e++) p0[e + 1] = p0[e] + u() + 2;
+    const la = new Int32Array(p0[E]), lo = new Int32Array(p0[E]);
+    for (const [bron, uit] of [[kla, la], [klo, lo]]) for (let e = 0; e < E; e++) { let v = bron[van[e]], k = p0[e]; uit[k++] = v; for (; k < p0[e + 1] - 1; k++) uit[k] = v += s(); uit[k] = bron[naar[e]]; }
+    const kx = MLAT * Math.cos((kop.gebied[1] + kop.gebied[3]) / 2 * R), lang = new Float64Array(E);
+    for (let e = 0; e < E; e++) for (let k = p0[e] + 1; k < p0[e + 1]; k++) lang[e] += Math.hypot((lo[k] - lo[k - 1]) * kx, (la[k] - la[k - 1]) * MLAT);
+    // Per knoop de gerichte stukken die er vertrekken: 2e = met de lijn mee, 2e+1 = ertegenin
+    const a0 = new Int32Array(N + 1); for (let e = 0; e < E; e++) { a0[van[e] + 1]++; a0[naar[e] + 1]++; } for (let n = 0; n < N; n++) a0[n + 1] += a0[n];
+    const vul = a0.slice(), uitg = new Int32Array(2 * E); for (let e = 0; e < E; e++) { uitg[vul[van[e]]++] = 2 * e; uitg[vul[naar[e]]++] = 2 * e + 1; }
+    const verbod = new Map(); for (let r = 0; r < kop.regels; r++) { const f = u(), v = u(), t = u(), al = u(), k = f + ':' + v; if (!verbod.has(k)) verbod.set(k, []); verbod.get(k).push([t, al]); }
+    return maak({ kop, vlag, van, naar, pal, naam, p0, la, lo, kx, lang, a0, uitg, verbod, kla, klo });
+  }
+  function maak(g) {
+    const { kop, vlag, van, naar, pal, naam, p0, la, lo, kx, lang, a0, uitg, verbod, kla, klo } = g, P = kop.palet, E = van.length;
+    const m = v => v / 3.6, kopNaar = d => d & 1 ? van[d >> 1] : naar[d >> 1];
+    const kmu = (d, w) => P[pal[d >> 1]][w][d & 1];
+    const maxV = { f: 0, a: 0 }; for (const x of P) for (const w of ['f', 'a']) maxV[w] = Math.max(maxV[w], m(Math.max(x[w][0], x[w][1])) / x[w][2]);
+    const kost = new Float64Array(2 * E), tijd = new Float64Array(2 * E), ouder = new Int32Array(2 * E), gezien = new Int32Array(2 * E), dicht = new Int32Array(2 * E); let beurt = 0;
+    // Richting (graden) van een gericht stuk, gemeten over de eerste of laatste ~12 meter, zodat een klein knikje niet telt
+    function koers(d, eind) {
+      const e = d >> 1, vooruit = !(d & 1) !== eind, a = vooruit ? p0[e] : p0[e + 1] - 1, st = vooruit ? 1 : -1, n = p0[e + 1] - p0[e]; let x = 0, y = 0;
+      for (let k = 1, l = 0; k < n && l < 12; k++) { const q = a + st * k, dx = (lo[q] - lo[q - st]) * kx, dy = (la[q] - la[q - st]) * MLAT, L = Math.hypot(dx, dy), f = L ? Math.min(1, (12 - l) / L) : 0; x += dx * f; y += dy * f; l += L; }
+      return Math.hypot(x, y) < 3 ? NaN : (Math.atan2(eind ? -x : x, eind ? -y : y) / R + 360) % 360; // te kort: richting is afrondingsruis
+    }
+    const verschil = (van, naar) => { const h = (naar - van + 540) % 360 - 180; return isNaN(h) ? 0 : h; }; // + = rechts
+    const draai = (d1, d2) => verschil(koers(d1, true), koers(d2, false));
+    function mag(d1, d2, w) {
+      if (!kmu(d2, w)) return false; const n = kopNaar(d1);
+      if (vlag[n] & (w === 'a' ? 1 : 2) && d2 >> 1 !== d1 >> 1) return false;
+      if (w !== 'a') return true;
+      const r = verbod.get((d1 >> 1) + ':' + n); if (!r) return true;
+      const al = r.filter(x => x[1]); if (al.length && !al.some(x => x[0] === d2 >> 1)) return false;
+      return !r.some(x => !x[1] && x[0] === d2 >> 1);
+    }
+    function straf(d1, d2, w) {
+      let s = vlag[kopNaar(d1)] & 4 ? LICHT : 0; if (d1 === (d2 ^ 1)) return s + KEREN[w];
+      const h = draai(d1, d2); if (Math.abs(h) > 45) s += w === 'a' ? (h < 0 ? 6 : 3) : (h < 0 ? 3 : 2); return s;
+    }
+    // Dichtstbijzijnde plek op een weg waar dit vervoermiddel mag komen
+    function klik([pa, po], w) {
+      const y = pa * 1e5, x = po * 1e5, bruikbaar = P.map(q => (q[w][0] || q[w][1]) && !q.snel); let b2 = Infinity, b = null;
+      for (let e = 0; e < E; e++) {
+        if (!bruikbaar[pal[e]]) continue;
+        for (let k = p0[e] + 1; k < p0[e + 1]; k++) {
+          const ay = (la[k - 1] - y) * MLAT; if (ay > 0 && (la[k] - y) * MLAT > 0 && Math.min(ay, (la[k] - y) * MLAT) ** 2 > b2) continue;
+          const ax = (lo[k - 1] - x) * kx, dx = (lo[k] - lo[k - 1]) * kx, dy = (la[k] - la[k - 1]) * MLAT, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0, d2 = (ax + t * dx) ** 2 + (ay + t * dy) ** 2;
+          if (d2 < b2) { b2 = d2; b = { e, k, t }; }
+        }
+      }
+      if (!b || b2 > MAX_SNAP ** 2) throw new Error('adres ligt buiten het wegennet');
+      const { e, k, t } = b; let s = 0; for (let q = p0[e] + 1; q < k; q++) s += Math.hypot((lo[q] - lo[q - 1]) * kx, (la[q] - la[q - 1]) * MLAT);
+      s += t * Math.hypot((lo[k] - lo[k - 1]) * kx, (la[k] - la[k - 1]) * MLAT);
+      return { e, k, s, p: [la[k - 1] + t * (la[k] - la[k - 1]), lo[k - 1] + t * (lo[k] - lo[k - 1])] };
+    }
+    // Kortste weg volgens A*, per gericht stuk (dan tellen afslagen en afslagverboden mee)
+    function zoek(A, B, w) {
+      beurt++; const hf = [], hd = []; let best = Infinity, bestVan = -2, bestD = -1, bestT = 0;
+      const duw = (f, d) => { let i = hf.length; hf.push(f); hd.push(d); while (i) { const o = i - 1 >> 1; if (hf[o] <= f) break; hf[i] = hf[o]; hd[i] = hd[o]; i = o; } hf[i] = f; hd[i] = d; };
+      const pak = () => { const d = hd[0], f = hf.pop(), l = hd.pop(), n = hf.length; if (n) { let i = 0; for (; ;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && hf[c + 1] < hf[c]) c++; if (hf[c] >= f) break; hf[i] = hf[c]; hd[i] = hd[c]; i = c; } hf[i] = f; hd[i] = l; } return d; };
+      const rest = n => Math.hypot((klo[n] - B.p[1]) * kx, (kla[n] - B.p[0]) * MLAT) / maxV[w];
+      const zet = (d, c, t, o) => { if (gezien[d] === beurt && kost[d] <= c) return; gezien[d] = beurt; kost[d] = c; tijd[d] = t; ouder[d] = o; duw(c + rest(kopNaar(d)), d); };
+      const deel = (d, meter) => { const t = meter / m(kmu(d, w)); return [t * P[pal[d >> 1]][w][2], t]; };
+      const eind = (c, t, d, o) => { const [dc, dt] = deel(d, d & 1 ? lang[B.e] - B.s : B.s); if (c + dc < best) { best = c + dc; bestT = t + dt; bestVan = o; bestD = d; } };
+      for (const d of [2 * A.e, 2 * A.e + 1]) {
+        if (!kmu(d, w)) continue; const a = d & 1 ? lang[A.e] - A.s : A.s;
+        if (A.e === B.e) { const b = d & 1 ? lang[B.e] - B.s : B.s; if (b >= a) { const [c, t] = deel(d, b - a); if (c < best) { best = c; bestT = t; bestVan = -1; bestD = d; } } }
+        const [c, t] = deel(d, lang[A.e] - a); zet(d, c, t, -1);
+      }
+      while (hf.length) {
+        if (hf[0] >= best) break; const d = pak(); if (dicht[d] === beurt) continue; dicht[d] = beurt;
+        const n = kopNaar(d), c = kost[d], t = tijd[d];
+        for (let i = a0[n]; i < a0[n + 1]; i++) {
+          const q = uitg[i]; if (!mag(d, q, w)) continue; const s = straf(d, q, w);
+          if (q >> 1 === B.e) eind(c + s, t + s, q, d);
+          if (dicht[q] === beurt) continue; const [dc, dt] = deel(q, lang[q >> 1]); zet(q, c + s + dc, t + s + dt, d);
+        }
+      }
+      if (best === Infinity) throw new Error('geen route gevonden');
+      const pad = [bestD]; for (let d = bestVan; d >= 0; d = ouder[d]) pad.push(d);
+      return { pad: pad.reverse(), t: bestT, direct: bestVan === -1 };
+    }
+    const MOD = h => { const a = Math.abs(h), k = h > 0 ? 'right' : 'left'; return a > 120 ? 'sharp ' + k : a > 45 ? k : a > 18 ? 'slight ' + k : 'straight'; };
+    // Moet je hier iets doen? Geeft de afslag, of null als de weg vanzelf doorloopt
+    function afslag(d1, d2, w, k1, k2) { // k1, k2 = richting ervoor en erna, gemeten op de lijn
+      if (d1 === (d2 ^ 1)) return ['turn', 'uturn'];
+      const n = kopNaar(d1), h = verschil(k1, k2), rond = d => P[pal[d >> 1]].rond, klein = d => P[pal[d >> 1]].klein; let keus = 0, recht = 0, ander = 0;
+      for (let i = a0[n]; i < a0[n + 1]; i++) { const q = uitg[i]; if (q === d2 || q >> 1 === d1 >> 1 || !kmu(q, w)) continue; if (klein(q) && !klein(d2)) { if (Math.abs(h) > 45) keus++; continue; } keus++; const hq = verschil(k1, koers(q, false)); if (Math.abs(hq) < 45) { recht++; ander = hq; } }
+      if (!keus) return null; const zelfde = naam[d1 >> 1] === naam[d2 >> 1];
+      // afrit of splitsing op een snelweg of autoweg: altijd noemen, ook als de weg nauwelijks buigt
+      if (P[pal[d1 >> 1]].snel && recht && Math.abs(h) <= 45 && (!zelfde || !naam[d2 >> 1])) return ['turn', h > ander ? 'slight right' : 'slight left'];
+      if (Math.abs(h) <= 45 && (!recht || zelfde || Math.abs(h) < 12)) return null;
+      return ['turn', MOD(h)];
+    }
+    function stuk(pad, A, B, t, direct, doel, w) {
+      const pts = [], st = [], cum = [0]; let meters = 0;
+      const punt = (a, o) => { const q = pts[pts.length - 1]; if (q && q[0] === a && q[1] === o) return; if (q) cum.push(meters += Math.hypot((o - q[1]) * kx, (a - q[0]) * MLAT)); pts.push([a, o]); };
+      let afrit = 0, inRonde = null;
+      pad.forEach((d, i) => {
+        const e = d >> 1, om = d & 1, eerste = i === 0, laatste = i === pad.length - 1;
+        if (!eerste) {
+          const v = pad[i - 1], rv = P[pal[v >> 1]].rond, rn = P[pal[e]].rond, idx = pts.length - 1;
+          if (rn && !rv) { inRonde = [idx, 'roundabout', 'right', '', 0]; st.push(inRonde); afrit = 0; }
+          else if (rv) {
+            const n = kopNaar(v); if (!rn) afrit++; else for (let k = a0[n]; k < a0[n + 1]; k++) { const q = uitg[k]; if (!P[pal[q >> 1]].rond && kmu(q, w) && !P[pal[q >> 1]].klein) { afrit++; break; } }
+            if (!rn && inRonde) { inRonde[4] = afrit; inRonde[3] = kop.namen[naam[e]]; inRonde = null; }
+          } else st.push([idx, v, d]); // beoordelen we hieronder, als de hele lijn er is
+        }
+        let a = om ? p0[e + 1] - 1 : p0[e], b = om ? p0[e] : p0[e + 1] - 1;
+        if (eerste) { punt(...A.p); a = om ? A.k - 1 : A.k; } if (laatste) b = om ? B.k : B.k - 1;
+        for (let k = a; om ? k >= b : k <= b; k += om ? -1 : 1) punt(la[k], lo[k]);
+        if (laatste) punt(...B.p);
+      });
+      // Richting van de lijn over 12 meter voor (st = -1) of na (st = 1) een punt, over kruispunten heen
+      const lijnKoers = (i, s) => { let j = i; while (pts[j + s] && Math.abs(cum[j] - cum[i]) < 12) j += s; const a = pts[s > 0 ? i : j], b = pts[s > 0 ? j : i]; return a === b ? NaN : (Math.atan2((b[1] - a[1]) * kx, (b[0] - a[0]) * MLAT) / R + 360) % 360; };
+      // Overgangen beoordelen. Afslagen vlak achter elkaar (fietspad langs een kruising) worden samen één aanwijzing.
+      const uit = []; let groep = [];
+      const klaar = () => {
+        if (!groep.length) return; const [a, b] = [groep[0], groep[groep.length - 1]], g = groep; groep = [];
+        if (g.length === 1 || g.some(x => x.mod === 'uturn')) return g.forEach(x => uit.push([x.k, 'turn', x.mod, x.naam, 0]));
+        const net = verschil(lijnKoers(a.k, -1), lijnKoers(b.k, 1)), som = g.reduce((s, x) => s + x.h, 0);
+        if (Math.abs(net) < 35) { if (a.van !== b.naam && a.van && b.naam) g.forEach(x => uit.push([x.k, 'turn', x.mod, x.naam, 0])); return; }
+        uit.push([a.k, 'turn', MOD(Math.abs(net) > 140 ? Math.sign(som) * Math.abs(net) : net), b.naam, 0]);
+      };
+      for (const s of st) {
+        if (typeof s[1] !== 'number') { klaar(); uit.push(s); continue; }
+        const [k, v, d] = s, k1 = koers(v, true), k2 = koers(d, false), h1 = isNaN(k1) ? lijnKoers(k, -1) : k1, h2 = isNaN(k2) ? lijnKoers(k, 1) : k2, a = afslag(v, d, w, h1, h2); if (!a) continue;
+        if (groep.length && cum[k] - cum[groep[groep.length - 1].k] > 15) klaar();
+        groep.push({ k, mod: a[1], h: verschil(h1, h2), van: kop.namen[naam[v >> 1]], naam: kop.namen[naam[d >> 1]] });
+      }
+      klaar(); st.length = 0; st.push(...uit);
+      const z = pts[pts.length - 1], q = pts[pts.length - 2] || z, dx = (z[1] - q[1]) * kx, dy = (z[0] - q[0]) * MLAT, ux = (doel[1] * 1e5 - z[1]) * kx, uy = (doel[0] * 1e5 - z[0]) * MLAT, kr = dx * uy - dy * ux;
+      st.push([pts.length - 1, 'arrive', Math.hypot(ux, uy) < 4 || !kr ? 'straight' : kr > 0 ? 'left' : 'right', kop.namen[naam[pad[pad.length - 1] >> 1]], 0]);
+      return { l: Legs.encode(pts.map(p => [p[0] / 1e5, p[1] / 1e5])), m: Math.round(meters), s: Math.round(t), st };
+    }
+    /* route('fiets' | 'auto', [lat, lon], [lat, lon]) -> stuk, zie legs.js */
+    function route(soort, van_, naar_) {
+      const w = soort === 'auto' ? 'a' : 'f', A = klik(van_, w), B = klik(naar_, w), z = zoek(A, B, w);
+      return stuk(z.pad, A, B, z.t, z.direct, naar_, w);
+    }
+    return { route, datum: kop.datum, gebied: kop.gebied, _: { ...g, klik, zoek, kmu, mag, straf, kopNaar, P, m } };
+  }
+  return { lees };
+})();
+if (typeof module !== 'undefined') module.exports = Router;
 
 'use strict';
 /* Route via QR-codes van het laptopscherm naar de telefoon. Gedeeld door planner en telefoon-app. Geen DOM.
@@ -10535,20 +10680,26 @@ async function openTekst(t) {
   if (!kluis && !(await kiesPin())) return toonStart();
   Object.assign(st, { route: r, i: 0, bezocht: [], geopend: Date.now() }); await bewaar(); toonStart(); vulLijnen();
 }
-// Route zonder lijnen (via QR, of de planner had geen verbinding): in één verzoek alle stukken ophalen en bewaren.
+// Het wegennet staat bij de app op de telefoon; routes berekent de telefoon zelf (zie router.js).
+let wegennet = null;
+const laadWegen = () => wegennet ||= (async () => { const r = await fetch('wegen.bin'); if (!r.ok) throw new Error('wegen'); return Router.lees(await r.arrayBuffer()); })().catch(e => { wegennet = null; throw e; });
+const tussendoor = () => new Promise(r => setTimeout(r, 0)); // scherm blijft reageren
+// De QR-code bevat geen lijnen: alle stukken berekenen en bewaren. Lukt een stuk niet, dan komt het later per adres aan de beurt.
 let lijnenBezig = false;
 async function vulLijnen() {
   const r = st.route; if (!r || lijnenBezig || r.start.lat == null) return;
   const s = r.stops.filter(x => x.lat != null); if (!s.length || (r.terug && s.every(x => x.leg))) return;
-  lijnenBezig = true; st.herTijd = Date.now(); const ac = new AbortController(), t = setTimeout(() => ac.abort(), 25000);
+  lijnenBezig = true;
   try {
-    const p = [r.start, ...s, r.start].map(x => x.lon.toFixed(6) + ',' + x.lat.toFixed(6)).join(';');
-    const j = await (await fetch(`https://routing.openstreetmap.de/routed-${r.soort === 'auto' ? 'car' : 'bike'}/route/v1/driving/${p}?overview=false&geometries=geojson&steps=true`, { signal: ac.signal, cache: 'no-store' })).json();
-    if (j.code !== 'Ok' || j.routes[0].legs.length !== s.length + 1) throw new Error(j.code);
-    const l = j.routes[0].legs.map(Legs.fromOsrm); s.forEach((x, i) => x.leg = l[i]); r.terug = l[s.length];
-    if (st.route === r) { await bewaar(); if (st.bezig) { tekenRoute(); if (!st.leg) { st.leg = Nav.prepare(laatste() ? r.terug : r.stops[st.i].leg); if (st.pos) verwerk(true); tekenStuk(); toonMeta(); toonBanner(); beeld(); } } }
-  } catch (e) { } // geen verbinding: bij "Start navigatie" proberen we het opnieuw, en anders per adres
-  finally { clearTimeout(t); lijnenBezig = false; }
+    const net = await laadWegen(), p = [r.start, ...s, r.start].map(x => [x.lat, x.lon]);
+    for (let i = 1; i < p.length; i++) {
+      let l = null; try { l = net.route(r.soort, p[i - 1], p[i]); } catch (e) { }
+      if (i <= s.length) s[i - 1].leg = l; else r.terug = l;
+      await tussendoor(); if (st.route !== r) return;
+    }
+    await bewaar(); if (st.bezig) { tekenRoute(); if (!st.leg) { st.leg = Nav.prepare(laatste() ? r.terug : r.stops[st.i].leg); if (st.pos) verwerk(true); tekenStuk(); toonMeta(); toonBanner(); beeld(); } }
+  } catch (e) { } // wegennet niet geladen: bij "Start navigatie" proberen we het opnieuw
+  finally { lijnenBezig = false; }
 }
 
 /* ---------------- QR-codes scannen ---------------- */
@@ -10607,14 +10758,13 @@ function toonStart(fout) {
       <button class="knop vol" data-a="scan">QR-code scannen</button>`}
     <div class="uitleg zacht">
       ${alsApp() ? '' : installeer ? '<button class="knop" data-a="installeer" style="color:var(--ink)">Op startscherm zetten</button>' : `<p><b>Zet de app op je startscherm.</b> ${iOS ? 'Tik op Delen en dan op “Zet op beginscherm”.' : 'Tik in Chrome op ⋮ en dan op “Toevoegen aan startscherm” of “App installeren”.'}</p>`}
-      <p>De route staat versleuteld op deze telefoon. Tik na je ronde op “Route wissen”. Vergeet je dat, dan wordt de route gewist zodra je de app na ${BEWAAR_DAGEN} dagen weer opent.</p><p>De routeserver van OpenStreetMap krijgt de locaties van de adressen en, als je van de route af gaat, jouw locatie. Namen en bedragen gaan nergens heen.</p></div>`;
+      <p>De route staat versleuteld op deze telefoon. Tik na je ronde op “Route wissen”. Vergeet je dat, dan wordt de route gewist zodra je de app na ${BEWAAR_DAGEN} dagen weer opent.</p><p>De telefoon berekent de route zelf. Adressen, namen, bedragen en jouw locatie gaan nergens heen. Alleen de kaartbeelden komen van PDOK (Kadaster); die ziet welk stukje kaart je bekijkt.</p></div>`;
 }
 
 /* ---------------- Kaart ---------------- */
 const pdok = (z, x, y) => `https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/standaard/EPSG:3857/${z}/${x}/${y}.png`;
 const pdok2 = (z, x, y) => `https://service.pdok.nl/kadaster/brt-achtergrondkaart/wmts/v2_0/standaard/EPSG:3857/${String(z).padStart(2, '0')}/${x}/${y}.png`;
-const carto = (z, x, y) => `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`;
-const BRONNEN = [[pdok, '© Kadaster (BRT)'], [pdok2, '© Kadaster (BRT)'], [carto, '© OpenStreetMap, © CARTO']];
+const BRONNEN = [[pdok, '© Kadaster (BRT)'], [pdok2, '© Kadaster (BRT)']];
 let bron = 0, kaart = null, kaartKlaar = false, ikMk = null, mks = [];
 function bronTekst() { $('#bron').textContent = `Kaart ${BRONNEN[bron][1]} · Route © OpenStreetMap`; }
 maplibregl.addProtocol('kaart', async (p, ac) => {
@@ -10710,7 +10860,7 @@ function startGps() {
 }
 function gaNaar(i) {
   st.i = Math.max(0, Math.min(st.route.stops.length, i));
-  Object.assign(st, { aan: false, open: doel().lat == null, snap: null, naast: 0, herFout: false, volg: true }); st.gezegd.clear(); st.herBezig++;
+  Object.assign(st, { aan: false, open: doel().lat == null, snap: null, naast: 0, ruim: 0, herFout: false, volg: true }); st.gezegd.clear(); st.herBezig++;
   st.leg = Nav.prepare(laatste() ? st.route.terug : st.route.stops[st.i].leg);
   $('#b-volg').hidden = true; bewaar(); tekenMarkers();
   if (st.pos) verwerk(true); else if (!st.leg) haalRoute(vorigePlek());
@@ -10736,27 +10886,25 @@ function verwerk(direct) {
   const opLijn = st.leg && st.snap.off < 45, over = opLijn ? st.leg.len - st.snap.along : 0;
   if (!st.aan && st.nauw <= 100 && (recht <= 15 || (recht <= grens && over <= grens * 2) || (opLijn && over < 15 && recht < 150))) { aangekomen(); return; }
   if (st.aan) return;
-  const ver = !st.leg || st.snap.off > Math.max(auto() ? 60 : 45, Math.min(st.nauw, 60) * 1.3);
+  if (st.ruim && st.snap) st.ruim = Math.min(st.ruim, st.snap.off + 20); // sta je ver van elke weg, dan is pas verder weg lopen een reden om opnieuw te rekenen
+  const ver = !st.leg || st.snap.off > Math.max(st.ruim || 0, auto() ? 60 : 45, Math.min(st.nauw, 60) * 1.3);
   st.naast = ver ? st.naast + 1 : 0;
   if (ver && st.nauw <= 100 && (direct || !st.leg || st.naast >= 3)) haalRoute(st.pos, direct ? 1200 : 4000);
   zeg(); toonBanner(); toonMeta();
 }
 async function haalRoute(van, pauze = 1200) {
-  const d = doel(), nu = Date.now(); if (d.lat == null || van[0] == null || st.herLoopt || lijnenBezig || nu - st.herTijd < (st.herFout ? 15000 : pauze)) { if (!st.herLoopt && d.lat != null) planOpnieuw(); return; } // lijnenBezig: eerst het grote verzoek afwachten
+  const d = doel(), nu = Date.now(); if (d.lat == null || van[0] == null || st.herLoopt || lijnenBezig || nu - st.herTijd < (st.herFout ? 15000 : pauze)) { if (!st.herLoopt && d.lat != null) planOpnieuw(); return; } // lijnenBezig: eerst alle stukken afwachten
   st.herLoopt = true; st.herTijd = nu; const beurt = st.herBezig; toonBanner();
-  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 12000);
   try {
-    const p = ([a, o]) => o.toFixed(6) + ',' + a.toFixed(6);
-    const r = await fetch(`https://routing.openstreetmap.de/routed-${auto() ? 'car' : 'bike'}/route/v1/driving/${p(van)};${p([d.lat, d.lon])}?overview=false&geometries=geojson&steps=true`, { signal: ac.signal, cache: 'no-store' });
-    const j = await r.json(); if (j.code !== 'Ok') throw new Error(j.code);
-    if (beurt === st.herBezig) { st.leg = Nav.prepare(Legs.fromOsrm(j.routes[0].legs[0])); st.gezegd.clear(); st.naast = 0; st.herFout = false; st.snap = st.pos ? Nav.snap(st.leg, st.pos, 0) : null; tekenStuk(); if (!st.pos) beeld(); }
+    const net = await laadWegen(); await tussendoor(); const l = net.route(st.route.soort, van, [d.lat, d.lon]);
+    if (beurt === st.herBezig) { st.leg = Nav.prepare(l); st.gezegd.clear(); st.naast = 0; st.herFout = false; st.snap = st.pos ? Nav.snap(st.leg, st.pos, 0) : null; st.ruim = st.snap ? st.snap.off + 20 : 0; tekenStuk(); if (!st.pos) beeld(); }
   } catch (e) { if (beurt === st.herBezig) st.herFout = true; }
-  finally { clearTimeout(t); st.herLoopt = false; }
+  finally { st.herLoopt = false; }
   if (!st.bezig) return;
   if (beurt !== st.herBezig) { if (st.pos && !st.aan) verwerk(true); else if (!st.pos && !st.leg) haalRoute(vorigePlek()); } // intussen naar een ander adres gegaan
   toonBanner(); toonMeta();
 }
-// Te snel na het vorige verzoek (bv. doorklikken): even wachten, de routeserver staat 1 verzoek per seconde toe
+// Te snel na de vorige berekening (bv. doorklikken): even wachten
 let planT = null;
 function planOpnieuw() { clearTimeout(planT); planT = setTimeout(() => { if (!st.bezig || st.aan) return; if (st.pos) verwerk(true); else if (!st.leg) haalRoute(vorigePlek()); }, Math.max(100, st.herTijd + (st.herFout ? 15000 : 1250) - Date.now())); }
 function aangekomen() { st.aan = true; st.open = true; zeg('Je bent er.'); if (navigator.vibrate) navigator.vibrate(200); toonBlad(); toonBanner(); }
@@ -10790,8 +10938,9 @@ function toonBanner() {
     const s = st.leg && st.snap && st.snap.off < 60 ? Nav.nextStep(st.leg, st.snap.along) : null;
     if (s) h = t(stapIcoon(s), Nav.fmtDist(s.at - st.snap.along), Nav.text(s), s.name);
     else if (st.leg && st.snap && st.snap.off < 60) h = t(icoon('recht'), Nav.fmtDist(st.leg.len - st.snap.along), 'Volg de lijn op de kaart');
+    else if (st.leg && st.snap && st.snap.off <= st.ruim) h = t(icoon('recht'), Nav.fmtDist(st.snap.off), 'Ga naar de lijn op de kaart');
     else if (st.herLoopt || !st.herFout) h = t(icoon('zoek'), '', 'Route aanpassen…');
-    else h = t(icoon('pin'), Nav.fmtDist(Nav.dist(st.pos, [d.lat, d.lon])), 'hemelsbreed naar het adres', 'Geen verbinding met de routeserver');
+    else h = t(icoon('pin'), Nav.fmtDist(Nav.dist(st.pos, [d.lat, d.lon])), 'hemelsbreed naar het adres', 'Hier kan de app geen route berekenen');
   }
   if (h !== bannerHtml) $('#banner').innerHTML = bannerHtml = h;
 }

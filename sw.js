@@ -1,7 +1,7 @@
 'use strict';
 /* Service worker: de app werkt zonder internet, bekeken kaarttegels worden bewaard. */
-const VAN_ONS = 'routenavigatie-', APP = VAN_ONS + 'd7f4020e8f', TEGELS = VAN_ONS + 'tegels-1', MAX_TEGELS = 1500;
-const SCHIL = ['./', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
+const VAN_ONS = 'routenavigatie-', APP = VAN_ONS + 'b695f6f5a3', TEGELS = VAN_ONS + 'tegels-1', MAX_TEGELS = 1500;
+const SCHIL = ['./', 'wegen.bin', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => c.addAll(SCHIL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil((async () => { for (const k of await caches.keys()) if (k.startsWith(VAN_ONS) && k !== APP && k !== TEGELS) await caches.delete(k); await self.clients.claim(); })()));
 async function tegel(req) {
@@ -17,5 +17,5 @@ self.addEventListener('fetch', e => {
     if (e.request.method !== 'GET') return;
     return e.respondWith(caches.open(APP).then(c => c.match(e.request.mode === 'navigate' ? './' : e.request, { ignoreSearch: true })).then(r => r || fetch(e.request)));
   }
-  if (e.request.method === 'GET' && /^(service\.pdok\.nl|basemaps\.cartocdn\.com)$/.test(u.hostname)) e.respondWith(tegel(e.request));
+  if (e.request.method === 'GET' && u.hostname === 'service.pdok.nl') e.respondWith(tegel(e.request));
 });
